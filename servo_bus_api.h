@@ -1399,4 +1399,61 @@ public:
     return results;
   }
 
+  // Sync read `len` bytes starting at register `start` from each servo in one bus transaction (STS).
+  // out holds count * len bytes in the order of ids; received[i] is set when ids[i] answered with a valid packet.
+  // Returns as soon as every servo has answered, or after timeout_us. Returns the number that answered.
+  int sync_read_block(const uint8_t* ids, int count, uint8_t start, uint8_t len,
+                      uint8_t* out, bool* received, uint32_t timeout_us = 5000) {
+    for (int i = 0; i < count; i++) received[i] = false;
+    if (count <= 0 || count > (int)max_servo_count) {
+      last_error_ = ServoError::invalid_parameter;
+      return 0;
+    }
+
+    uint8_t parameters[2 + max_servo_count];
+    parameters[0] = start;
+    parameters[1] = len;
+    for (int i = 0; i < count; i++) parameters[2 + i] = ids[i];
+    if (!send_command(to_byte(Protocol::broadcast_id), Instruction::sync_read, parameters, 2 + count)) {
+      return 0;
+    }
+
+    // Each reply: FF FF ID LENGTH ERROR DATA[len] CHECKSUM, with LENGTH = len + 2
+    const int reply_size = MIN_PACKET_SIZE + len;
+    uint8_t reply[MIN_PACKET_SIZE + 255];
+    int have = 0;
+    int answered = 0;
+    unsigned long start_us = micros();
+    while (answered < count && micros() - start_us < timeout_us) {
+      if (!bus_serial_->available()) continue;
+      uint8_t b = bus_serial_->read();
+      if (have < 2) {
+        if (b == to_byte(Protocol::header_byte_1)) reply[have++] = b; else have = 0;
+        continue;
+      }
+      if (have == 2 && b == to_byte(Protocol::header_byte_1)) continue;  // extra header byte
+      reply[have++] = b;
+      if (have < reply_size) continue;
+      have = 0;
+
+      uint8_t id = reply[to_index(PacketOffset::id)];
+      if (reply[to_index(PacketOffset::length)] != len + 2) continue;
+      uint8_t checksum = calculate_checksum(id, reply[to_index(PacketOffset::length)],
+                                            reply[to_index(PacketOffset::instruction)],
+                                            &reply[to_index(PacketOffset::parameters)], len);
+      if (checksum != reply[reply_size - 1]) continue;
+      for (int i = 0; i < count; i++) {
+        if (ids[i] == id && !received[i]) {
+          memcpy(out + i * len, &reply[to_index(PacketOffset::parameters)], len);
+          received[i] = true;
+          answered++;
+          break;
+        }
+      }
+    }
+
+    last_error_ = (answered == count) ? ServoError::none : ServoError::timeout;
+    return answered;
+  }
+
 } servo_bus;
