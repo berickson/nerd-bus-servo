@@ -1,5 +1,7 @@
 #pragma once
 #include <map>
+#include <optional>
+#include <vector>
 // this class exposes APIs for low level SC and STS bus servo protocol
 class ServoBusApi {
 public:
@@ -184,11 +186,12 @@ public:
     if (!echo_enabled_) return true;
     int echo_count = 0;
     unsigned long echo_start = millis();
+    uint8_t discard[32];
     while(echo_count < packet_size) {
-      if(bus_serial_->available()) {
-        bus_serial_->read();
-        echo_count++;
-      }
+      // Read whatever has arrived in one call (each read() call costs ~20 µs), but never past the echo.
+      int remaining = packet_size - echo_count;
+      int want = remaining < (int)sizeof(discard) ? remaining : (int)sizeof(discard);
+      echo_count += bus_serial_->read(discard, want);
       if(millis() - echo_start > timeout_ms_) {
         last_error_ = ServoError::timeout;
         return false;
@@ -1424,9 +1427,17 @@ public:
     int have = 0;
     int answered = 0;
     unsigned long start_us = micros();
+    // Bytes are fetched in chunks: one read() call per byte costs ~20 µs, slower than the bus delivers them.
+    uint8_t chunk[64];
+    int chunk_len = 0;
+    int chunk_pos = 0;
     while (answered < count && micros() - start_us < timeout_us) {
-      if (!bus_serial_->available()) continue;
-      uint8_t b = bus_serial_->read();
+      if (chunk_pos == chunk_len) {
+        chunk_len = bus_serial_->read(chunk, sizeof(chunk));
+        chunk_pos = 0;
+        if (chunk_len <= 0) { chunk_len = 0; continue; }
+      }
+      uint8_t b = chunk[chunk_pos++];
       if (have < 2) {
         if (b == to_byte(Protocol::header_byte_1)) reply[have++] = b; else have = 0;
         continue;
