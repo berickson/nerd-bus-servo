@@ -3,6 +3,25 @@ class STSServo : public Servo {
 public:
   using Servo::Servo;
   ServoBusApi::ServoType type() const override { return ServoBusApi::ServoType::STS; }
+
+  // Position offset (EEPROM). Reported position = raw position - offset, range -2047..2047.
+  // Changing it shifts every position the servo reports, including how goals and angle limits map to
+  // physical angles, so change it only with torque off.
+  std::optional<int16_t> read_offset() {
+    bus_->set_servo_type(type());
+    return bus_->read_offset(id_);
+  }
+
+  // Writes the offset to EEPROM (with unlock/lock cycle), so it survives a power cycle.
+  bool write_offset(int16_t offset) {
+    bus_->set_servo_type(type());
+    if (!bus_->unlock_eeprom(id_)) return false;
+    delay(10);
+    bool ok = bus_->set_offset(id_, offset);
+    delay(10);
+    bus_->lock_eeprom(id_);
+    return ok;
+  }
   
   // STS motor speed uses wheel velocity (true velocity control)
   // rather than PWM open-loop mode

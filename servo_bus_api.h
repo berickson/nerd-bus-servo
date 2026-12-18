@@ -985,18 +985,32 @@ public:
     return true;
   }
 
-  // Set offset calibration (STS servos only)
-  // Offset range: typically -2048 to 2047 (16-bit signed value)
+  // Position offset (STS only), registers 31-32. Reported position = raw position - offset.
+  // Stored as sign and magnitude: bit 11 is the sign, bits 0-10 the magnitude, so the range is -2047..2047.
+  static constexpr int16_t max_offset = 2047;
+  static uint16_t encode_offset(int16_t offset) {
+    return offset < 0 ? static_cast<uint16_t>(0x800 | (-offset & 0x7FF)) : static_cast<uint16_t>(offset & 0x7FF);
+  }
+  static int16_t decode_offset(uint16_t raw) {
+    int16_t magnitude = static_cast<int16_t>(raw & 0x7FF);
+    return (raw & 0x800) ? -magnitude : magnitude;
+  }
+
+  // Writes the offset register. It is in EEPROM: unlock first for it to survive a power cycle.
   bool set_offset(uint8_t servo_id, int16_t offset) {
     if (servo_type_ != ServoType::STS) {
       Serial.println("ERROR: Offset calibration only supported on STS servos");
       last_error_ = ServoError::invalid_parameter;
       return false;
     }
+    if (offset < -max_offset || offset > max_offset) {
+      last_error_ = ServoError::invalid_parameter;
+      return false;
+    }
 
     uint8_t parameters[3];
     parameters[0] = to_byte(Register::ofs_l);
-    pack_uint16(&parameters[1], static_cast<uint16_t>(offset));
+    pack_uint16(&parameters[1], encode_offset(offset));
 
     if(!send_command(servo_id, Instruction::write, parameters, 3)) {
       return false;
@@ -1012,12 +1026,12 @@ public:
     return true;
   }
 
-  // Read offset calibration (STS servos only)
-  int16_t read_offset(uint8_t servo_id) {
+  // Reads the offset register (STS only). See set_offset for the encoding.
+  std::optional<int16_t> read_offset(uint8_t servo_id) {
     if (servo_type_ != ServoType::STS) {
       Serial.println("ERROR: Offset calibration only supported on STS servos");
       last_error_ = ServoError::invalid_parameter;
-      return 0;
+      return std::nullopt;
     }
 
     uint8_t parameters[2];
@@ -1025,17 +1039,17 @@ public:
     parameters[1] = 2;  // Read 2 bytes
 
     if(!send_command(servo_id, Instruction::read, parameters, 2)) {
-      return 0;
+      return std::nullopt;
     }
 
     uint8_t response[MIN_PACKET_SIZE + 2];
     if(!read_response(response, MIN_PACKET_SIZE + 2)) {
       last_error_ = ServoError::timeout;
-      return 0;
+      return std::nullopt;
     }
 
     last_error_ = ServoError::none;
-    return static_cast<int16_t>(unpack_uint16(&response[5]));
+    return decode_offset(unpack_uint16(&response[5]));
   }
 
   // Set torque limit (STS servos only)
